@@ -136,6 +136,8 @@ function Publish-Url([string]$url) {
 # 1. сервер
 if (-not (Test-Url 'http://127.0.0.1:8787/api/health' 5)) {
   Write-Log 'сервер не отвечает — запускаю'
+  $env:HOST = '0.0.0.0'
+  $env:MEDIA_HOST = '0.0.0.0'
   Start-Process -FilePath $node -ArgumentList @((Join-Path $root 'server.js')) -WorkingDirectory $root -WindowStyle Hidden
   for ($i = 0; $i -lt 25; $i += 1) {
     Start-Sleep -Milliseconds 800

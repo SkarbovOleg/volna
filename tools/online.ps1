@@ -18,6 +18,8 @@ function Test-Server {
 # 1. сервер
 if (-not (Test-Server)) {
   Write-Host 'Запускаю сервер...'
+  $env:HOST = '0.0.0.0'
+  $env:MEDIA_HOST = '0.0.0.0'
   Start-Process -FilePath $node -ArgumentList @((Join-Path $root 'server.js')) -WorkingDirectory $root -WindowStyle Hidden
   for ($i = 0; $i -lt 30 -and -not (Test-Server); $i += 1) { Start-Sleep -Milliseconds 400 }
 }

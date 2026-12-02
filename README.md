@@ -278,3 +278,13 @@ node tools/shot.mjs http://127.0.0.1:8787/ out.png --size=1440x900
 
 Задача в планировщике: **«Volna — сторож»**, каждые 5 минут, без окна консоли.
 Лог: `tools\bin\watchdog.log`. Удалить задачу: `Unregister-ScheduledTask -TaskName 'Volna — сторож'`.
+
+## Доступ по локальной сети (без туннеля)
+
+Сервер слушает `0.0.0.0`, поэтому его видно в своей сети — по Wi-Fi и через Radmin VPN.
+Адрес машины: `http://<IP>:8787` (например, `http://26.130.140.199:8787`).
+
+Первый раз Windows спросит про доступ к сети — разрешить. Если не спрашивал, правило добавляется
+из консоли администратора:
+
+    New-NetFirewallRule -DisplayName "Volna 8787" -Direction Inbound -Protocol TCP -LocalPort 8787,8788 -Action Allow
