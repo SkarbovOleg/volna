@@ -1842,3 +1842,96 @@ button {
 .chat-item.is-found {
   border: 1px dashed var(--line);
 }
+
+/* ── файлы в переписке ── */
+
+.bubble.is-file {
+  padding: 6px;
+}
+
+.file-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 210px;
+  max-width: 320px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  color: inherit;
+  text-decoration: none;
+  background: rgba(255, 255, 255, 0.06);
+  transition: background 0.15s ease;
+}
+
+.file-card:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.row.mine .file-card {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.row.mine .file-card:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.file-icon {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 21px;
+}
+
+.file-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.file-name {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-size {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.row.mine .file-size {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+:root[data-theme='light'] .file-card {
+  background: rgba(16, 24, 40, 0.05);
+}
+
+:root[data-theme='light'] .file-card:hover {
+  background: rgba(16, 24, 40, 0.1);
+}
+
+:root[data-theme='light'] .file-icon {
+  background: rgba(16, 24, 40, 0.08);
+}
+
+:root[data-theme='light'] .row.mine .file-card {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.bubble.is-file {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.bubble.is-file .text {
+  padding: 0 4px;
+}

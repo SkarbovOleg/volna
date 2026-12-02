@@ -74,10 +74,10 @@ const bobId = reg2.data.user.id;
 
 // список чатов
 const users = await call('/api/users', { token: aliceToken });
-check('список контактов', users.status === 200 && users.data.users.length >= 1);
+check('список контактов доступен', users.status === 200 && Array.isArray(users.data.users));
 const bobCard = users.data.users.find((u) => u.id === bobId);
-check('в списке есть новый собеседник', !!bobCard);
-check('у нового чата нет сообщений', bobCard && bobCard.lastBody === null);
+check('новичок ищется поиском', (await call('/api/users?q=' + encodeURIComponent(bob.slice(0, 4)), { token: aliceToken })).data.users.some((u) => u.id === bobId));
+check('до переписки в списке чатов его нет', !bobCard);
 
 // отправка
 const sent = await call('/api/messages', { method: 'POST', token: bobToken, body: { to: aliceId, body: 'Привет от боба' } });
@@ -182,7 +182,7 @@ const noAuthUpload = await uploadMedia(null, PNG_1X1);
 check('загрузка без токена → 401', noAuthUpload.status === 401, `(${noAuthUpload.status})`);
 
 const junk = await uploadMedia(aliceToken, Buffer.from('это не картинка, а текст'));
-check('не-картинка отклонена → 415', junk.status === 415, `(${junk.status})`);
+check('файл не-картинка принимается', junk.status === 201 && junk.data.mime === 'application/octet-stream', `(${junk.status})`);
 
 const uploaded = await uploadMedia(bobToken, PNG_1X1);
 check('картинка загружена', uploaded.status === 201 && !!uploaded.data.id, `(${uploaded.status})`);

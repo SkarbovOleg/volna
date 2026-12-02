@@ -44,7 +44,7 @@ const q = {
   session: db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?'),
   deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
   setAvatar: db.prepare('UPDATE users SET avatar_media_id = ? WHERE id = ?'),
-  mediaOwner: db.prepare('SELECT owner_id FROM media WHERE id = ?'),
+  mediaOwner: db.prepare('SELECT * FROM media WHERE id = ?'),
   insertMessage: db.prepare(
     'INSERT INTO messages (sender_id, recipient_id, body, kind, media_id, sticker_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
   ),
@@ -277,7 +277,8 @@ function groupHistory(userId, groupId, before, limit) {
 
 function sendGroupMessage(user, groupId, body, mediaId, stickerId) {
   const group = requireGroup(user.id, groupId);
-  const kind = stickerId ? 'sticker' : mediaId ? 'photo' : 'text';
+  const media = mediaId ? q.mediaOwner.get(mediaId) : null;
+  const kind = messageKind(stickerId, media);
   const info = gq.insertMessage.run(group.id, user.id, body, kind, mediaId, stickerId, now());
   const message = withMedia([publicGroupMessage(gq.messageById.get(Number(info.lastInsertRowid)))])[0];
   broadcastGroup(group.id, 'message', message);
@@ -296,11 +297,11 @@ function withMedia(messages) {
   const ids = [...new Set(messages.filter((m) => m.mediaId).map((m) => m.mediaId))];
   if (!ids.length) return messages;
   const placeholders = ids.map(() => '?').join(',');
-  const rows = db.prepare(`SELECT id, mime, width, height FROM media WHERE id IN (${placeholders})`).all(...ids);
+  const rows = db.prepare(`SELECT id, mime, width, height, bytes, name FROM media WHERE id IN (${placeholders})`).all(...ids);
   const byId = new Map(rows.map((row) => [row.id, row]));
   for (const message of messages) {
     const row = message.mediaId ? byId.get(message.mediaId) : null;
-    if (row) message.media = { mime: row.mime, width: row.width, height: row.height };
+    if (row) message.media = { mime: row.mime, width: row.width, height: row.height, bytes: row.bytes, name: row.name || null };
   }
   return messages;
 }
@@ -712,6 +713,12 @@ function history(userId, otherId, before, limit) {
   return { peer: publicUser(other), messages, hasMore };
 }
 
+/** Вид сообщения: стикер, фото, файл или текст. */
+function messageKind(stickerId, media) {
+  if (stickerId) return 'sticker';
+  if (!media) return 'text';
+  return String(media.mime || '').startsWith('image/') ? 'photo' : 'file';
+}
 function sendMessage(user, payload) {
   const stickerId = payload.sticker ? String(payload.sticker) : null;
   let body = String(payload.body || '').replace(/\r\n/g, '\n').trim();
@@ -742,7 +749,8 @@ function sendMessage(user, payload) {
   if (!q.userById.get(to)) throw new HttpError(404, 'Нет такого пользователя');
   if (to === user.id) throw new HttpError(400, 'Нельзя писать самому себе');
 
-  const kind = stickerId ? 'sticker' : mediaId ? 'photo' : 'text';
+  const media = mediaId ? q.mediaOwner.get(mediaId) : null;
+  const kind = messageKind(stickerId, media);
   const info = q.insertMessage.run(user.id, to, body, kind, mediaId, stickerId, now());
   const message = withMedia([publicMessage(q.messageById.get(Number(info.lastInsertRowid)))])[0];
   broadcastTo(to, 'message', message);

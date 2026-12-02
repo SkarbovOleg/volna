@@ -263,6 +263,49 @@ async function prepareImage(file) {
   return { blob, width, height };
 }
 
+
+/** Размер файла по-человечески. */
+function sizeText(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} Б`;
+  if (value < 1024 * 1024) return `${Math.round(value / 1024)} КБ`;
+  const mb = value / (1024 * 1024);
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} МБ`;
+}
+
+/** Значок по типу файла: документ, архив, музыка, видео — остальное «файл». */
+function fileGlyph(name, mime) {
+  const ext = String(name).split('.').pop().toLowerCase();
+  if (/^image\//.test(mime)) return '🖼';
+  if (/^audio\//.test(mime) || ['mp3', 'wav', 'ogg', 'flac', 'm4a'].includes(ext)) return '🎵';
+  if (/^video\//.test(mime) || ['mp4', 'mov', 'avi', 'mkv', 'webm'].includes(ext)) return '🎬';
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return '🗜';
+  if (['pdf'].includes(ext)) return '📕';
+  if (['doc', 'docx', 'rtf', 'odt'].includes(ext)) return '📄';
+  if (['xls', 'xlsx', 'csv', 'ods'].includes(ext)) return '📊';
+  if (['ppt', 'pptx', 'odp'].includes(ext)) return '📽';
+  if (['exe', 'msi', 'apk'].includes(ext)) return '⚙️';
+  if (['txt', 'md', 'json', 'js', 'html', 'css', 'py'].includes(ext)) return '📝';
+  return '📎';
+}
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+/** Готовит вложение: картинку сжимаем, остальное отправляем как есть. */
+async function prepareAttachment(file) {
+  if (!file) throw new Error('Файл не выбран');
+  if (/^image\//.test(file.type || '')) {
+    const prepared = await prepareImage(file);
+    return { ...prepared, name: file.name || 'фото', isImage: true };
+  }
+  if (file.size > MAX_FILE_BYTES) throw new Error('Файл больше 25 МБ');
+  return {
+    blob: file,
+    width: 0,
+    height: 0,
+    name: file.name || 'файл',
+    isImage: false,
+  };
+}
 async function uploadImage(prepared) {
   // пустой адрес — значит фото идут на тот же сервер (/api/media), это норма
   const res = await fetch(`${mediaBase()}/api/media`, {
@@ -272,11 +315,13 @@ async function uploadImage(prepared) {
       'content-type': prepared.blob.type || 'image/jpeg',
       'x-image-width': String(prepared.width || 0),
       'x-image-height': String(prepared.height || 0),
+      'x-file-name': encodeURIComponent(prepared.name || 'файл'),
+      'x-file-type': prepared.blob.type || 'application/octet-stream',
     },
     body: prepared.blob,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Фото не загрузилось');
+  if (!res.ok) throw new Error(data.error || 'Файл не загрузился');
   return data;
 }
 
@@ -291,12 +336,19 @@ function clearAttachment() {
 
 function setAttachment(prepared) {
   if (state.pending && state.pending.preview) URL.revokeObjectURL(state.pending.preview);
-  prepared.preview = URL.createObjectURL(prepared.blob);
   state.pending = prepared;
-  $('#attach-img').src = prepared.preview;
-  $('#attach-name').textContent = prepared.width
-    ? `Фото ${prepared.width}×${prepared.height}`
-    : 'GIF-анимация';
+  if (prepared.isImage) {
+    prepared.preview = URL.createObjectURL(prepared.blob);
+    $('#attach-img').src = prepared.preview;
+    $('#attach-img').hidden = false;
+    $('#attach-name').textContent = prepared.width
+      ? `Фото ${prepared.width}×${prepared.height}`
+      : 'GIF-анимация';
+  } else {
+    $('#attach-img').removeAttribute('src');
+    $('#attach-img').hidden = true;
+    $('#attach-name').textContent = `${prepared.name} · ${sizeText(prepared.blob.size)}`;
+  }
   $('#attach-preview').hidden = false;
   updateSendState();
 }
@@ -308,7 +360,7 @@ $('#attach-input').addEventListener('change', async (event) => {
   event.target.value = '';
   if (!file) return;
   try {
-    setAttachment(await prepareImage(file));
+    setAttachment(await prepareAttachment(file));
   } catch (err) {
     showToast(err.message);
   }
@@ -1683,6 +1735,31 @@ function renderMessages({ keepScroll = false } = {}) {
       }
       img.addEventListener('click', () => openLightbox(img.src));
       bubble.append(img);
+    } else if (m.kind === 'file' && m.mediaId) {
+      bubble.classList.add('is-file');
+      const info = m.media || {};
+      const link = document.createElement('a');
+      link.className = 'file-card';
+      link.href = `${mediaBase()}/f/${encodeURIComponent(m.mediaId)}?download=1`;
+      link.rel = 'noopener';
+      link.setAttribute('download', info.name || 'файл');
+
+      const icon = document.createElement('span');
+      icon.className = 'file-icon';
+      icon.textContent = fileGlyph(info.name || '', info.mime || '');
+
+      const box = document.createElement('span');
+      box.className = 'file-body';
+      const fileName = document.createElement('span');
+      fileName.className = 'file-name';
+      fileName.textContent = info.name || 'файл';
+      const fileMeta = document.createElement('span');
+      fileMeta.className = 'file-size';
+      fileMeta.textContent = `${sizeText(info.bytes || 0)} · скачать`;
+      box.append(fileName, fileMeta);
+
+      link.append(icon, box);
+      bubble.append(link);
     }
 
     if (m.body) {
@@ -1833,7 +1910,7 @@ document.addEventListener('paste', async (event) => {
   if (!file) return;
   event.preventDefault();
   try {
-    setAttachment(await prepareImage(file));
+    setAttachment(await prepareAttachment(file));
   } catch (err) {
     showToast(err.message);
   }
