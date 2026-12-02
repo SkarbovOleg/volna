@@ -32,33 +32,84 @@ function Test-Url([string]$url, [int]$timeoutSec = 8) {
   }
 }
 
-function Stop-Cloudflared {
+function Stop-Tunnels {
   Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like "*$root*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like "*localhost.run*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# Cloudflare: быстрый и удобный, но у некоторых провайдеров режется QUIC/край
+function Start-TunnelCloudflare {
+  if (-not (Test-Path $cf)) { return $null }
+  Stop-Tunnels
+  Start-Sleep -Milliseconds 700
+  Remove-Item $logFile -Force -ErrorAction SilentlyContinue
+  Start-Process -FilePath $cf `
+    -ArgumentList @('tunnel', '--url', 'http://127.0.0.1:8787', '--protocol', 'http2', '--edge-ip-version', '4', '--no-autoupdate') `
+    -RedirectStandardError $logFile -RedirectStandardOutput "$logFile.out" -WindowStyle Hidden
+
+  $address = $null
+  for ($i = 0; $i -lt 20; $i += 1) {
+    Start-Sleep -Seconds 2
+    if (Test-Path $logFile) {
+      $address = (Select-String -Path $logFile -Pattern 'https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com' -AllMatches |
+        ForEach-Object { $_.Matches.Value } | Select-Object -Last 1)
+    }
+    if ($address) { break }
+  }
+  if (-not $address) {
+    Write-Log 'cloudflare: адрес не выдан'
+    return $null
+  }
+
+  # адрес появился, но соединение может не зарегистрироваться
+  for ($i = 0; $i -lt 12; $i += 1) {
+    Start-Sleep -Seconds 3
+    if ((Select-String -Path $logFile -Pattern 'Registered tunnel connection' -ErrorAction SilentlyContinue)) {
+      if (Test-Url ($address + '/api/health') 12) { return $address }
+      Write-Log 'cloudflare: зарегистрирован, но не отвечает'
+      return $null
+    }
+  }
+  Write-Log 'cloudflare: соединение не зарегистрировалось'
+  return $null
+}
+
+# Запасной путь: SSH-туннель через localhost.run (порт 22 проходит почти везде)
+function Start-TunnelSsh {
+  $ssh = 'C:\Windows\System32\OpenSSH\ssh.exe'
+  if (-not (Test-Path $ssh)) { Write-Log 'нет ssh.exe — запасной туннель недоступен'; return $null }
+
+  Stop-Tunnels
+  Start-Sleep -Milliseconds 700
+  $out = Join-Path $root 'tools\bin\tunnel.out'
+  Remove-Item $out -Force -ErrorAction SilentlyContinue
+  Start-Process -FilePath $ssh `
+    -ArgumentList @('-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ServerAliveInterval=30',
+      '-o', 'ExitOnForwardFailure=yes', '-n', '-T', '-R', '80:127.0.0.1:8787', 'nokey@localhost.run') `
+    -RedirectStandardOutput $out -RedirectStandardError "$out.err" -WindowStyle Hidden
+
+  for ($i = 0; $i -lt 20; $i += 1) {
+    Start-Sleep -Seconds 2
+    $address = (Select-String -Path $out -Pattern 'https://[a-z0-9]+\.(app\.)?lhr\.life' -AllMatches -ErrorAction SilentlyContinue |
+      ForEach-Object { $_.Matches.Value } | Select-Object -Last 1)
+    if ($address) {
+      Start-Sleep -Seconds 2
+      if (Test-Url ($address + '/api/health') 20) { return $address }
+    }
+  }
+  Write-Log 'запасной туннель не поднялся'
+  return $null
 }
 
 function Start-Tunnel {
-  if (-not (Test-Path $cf)) {
-    Write-Log 'нет cloudflared.exe — туннель не поднять'
-    return $null
-  }
-  Stop-Cloudflared
-  Start-Sleep -Milliseconds 700
-  Remove-Item $logFile -Force -ErrorAction SilentlyContinue
-  Start-Process -FilePath $cf -ArgumentList @('tunnel', '--url', 'http://127.0.0.1:8787', '--no-autoupdate') `
-    -RedirectStandardError $logFile -RedirectStandardOutput "$logFile.out" -WindowStyle Hidden
-
-  for ($i = 0; $i -lt 30; $i += 1) {
-    Start-Sleep -Seconds 2
-    if (Test-Path $logFile) {
-      $found = (Select-String -Path $logFile -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches |
-        Select-Object -First 1).Matches.Value
-      if ($found) { return $found }
-    }
-  }
-  Write-Log 'туннель не выдал адрес за минуту'
-  return $null
+  $address = Start-TunnelCloudflare
+  if ($address) { return $address }
+  Write-Log 'перехожу на запасной туннель через SSH'
+  return Start-TunnelSsh
 }
 
 function Publish-Url([string]$url) {
