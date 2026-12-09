@@ -26,7 +26,7 @@ const q = {
     'INSERT INTO media (id, owner_id, mime, bytes, width, height, name, hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ),
   get: db.prepare('SELECT * FROM media WHERE id = ?'),
-  byHash: db.prepare('SELECT * FROM media WHERE hash = ? LIMIT 1'),
+  byHash: db.prepare('SELECT * FROM media WHERE hash = ? AND expired = 0 LIMIT 1'),
   count: db.prepare('SELECT COUNT(*) AS files, COALESCE(SUM(bytes), 0) AS bytes FROM media'),
 };
 
@@ -173,6 +173,7 @@ function fileLabel(raw) {
 function serveFile(req, res, id, download) {
   const row = q.get.get(id);
   if (!row) return sendJson(res, 404, { error: 'Файл не найден' });
+  if (row.expired) return sendJson(res, 410, { error: 'Файл удалён: вложения хранятся ограниченное время' });
 
   const file = path.join(MEDIA_DIR, id);
   let stat;
@@ -237,7 +238,13 @@ const server = http.createServer(async (req, res) => {
   try {
     if (pathname === '/health') {
       const stats = q.count.get();
-      return sendJson(res, 200, { ok: true, service: 'media', files: stats.files, bytes: stats.bytes });
+      return sendJson(res, 200, {
+        ok: true,
+        service: 'media',
+        files: stats.files,
+        bytes: stats.bytes,
+        retentionDays: Math.max(0, Number(process.env.RETENTION_DAYS ?? 7)),
+      });
     }
 
     if (pathname === '/api/media' && req.method === 'POST') {

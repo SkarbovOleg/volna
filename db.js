@@ -183,8 +183,8 @@ export function encryptExistingMessages(db) {
     const rows = db.prepare(`SELECT id, body FROM ${table} WHERE body != ''`).all();
     const update = db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`);
     for (const row of rows) {
-      const plain = decryptText(row.body);
-      if (plain === '' && isEncryptedText(row.body)) continue;
+      if (isEncryptedText(row.body)) continue; // уже зашифровано
+      const plain = row.body;
       update.run(encryptText(plain), row.id);
       done += 1;
     }
@@ -203,6 +203,7 @@ export function openDb() {
   addColumn(db, 'users', 'display_name', 'TEXT');
   addColumn(db, 'media', 'name', 'TEXT');
   addColumn(db, 'media', 'hash', 'TEXT');
+  addColumn(db, 'media', 'expired', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)');
   addColumn(db, 'messages', 'kind', "TEXT NOT NULL DEFAULT 'text'");
   addColumn(db, 'messages', 'media_id', 'TEXT');

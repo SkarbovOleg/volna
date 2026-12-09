@@ -204,7 +204,7 @@ function myGroups(userId) {
         hue: row.hue,
         avatarId: row.avatar_media_id || null,
         members: members.length,
-        lastBody: last ? last.body : null,
+        lastBody: last ? decryptText(last.body) : null,
         lastKind: last ? last.kind || 'text' : null,
         lastAt: last ? last.created_at : null,
         lastFrom: last ? last.sender_id : null,
@@ -302,15 +302,64 @@ class HttpError extends Error {
 }
 
 /** Подмешивает к сообщениям размеры фотографии, чтобы клиент не «прыгал» при загрузке. */
+/** Сколько дней храним фото и файлы. Меняется через RETENTION_DAYS. */
+const RETENTION_DAYS = Math.max(0, Number(process.env.RETENTION_DAYS ?? 7));
+const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * Чистка старых вложений: файл с диска удаляем, строку помечаем expired,
+ * чтобы в переписке осталась пометка «удалено», а не битая картинка.
+ * Аватары не трогаем — они живут, пока стоит картинка профиля.
+ */
+function cleanupMedia() {
+  if (!RETENTION_MS) return 0;
+  const cutoff = Date.now() - RETENTION_MS;
+  const rows = db
+    .prepare(
+      `SELECT m.id FROM media m
+       WHERE m.expired = 0 AND m.created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.avatar_media_id = m.id)`,
+    )
+    .all(cutoff);
+
+  let removed = 0;
+  for (const row of rows) {
+    try {
+      fs.unlinkSync(path.join(MEDIA_DIR, row.id));
+    } catch {
+      /* файла уже нет — просто пометим */
+    }
+    db.prepare('UPDATE media SET expired = 1 WHERE id = ?').run(row.id);
+    removed += 1;
+  }
+  if (removed) console.log(`  чистка: удалено вложений старше ${RETENTION_DAYS} дн. — ${removed}`);
+  return removed;
+}
+
+// первый проход сразу после старта, дальше раз в полчаса
+cleanupMedia();
+setInterval(cleanupMedia, 30 * 60 * 1000).unref();
+
 function withMedia(messages) {
   const ids = [...new Set(messages.filter((m) => m.mediaId).map((m) => m.mediaId))];
   if (!ids.length) return messages;
   const placeholders = ids.map(() => '?').join(',');
-  const rows = db.prepare(`SELECT id, mime, width, height, bytes, name FROM media WHERE id IN (${placeholders})`).all(...ids);
+  const rows = db
+    .prepare(`SELECT id, mime, width, height, bytes, name, expired FROM media WHERE id IN (${placeholders})`)
+    .all(...ids);
   const byId = new Map(rows.map((row) => [row.id, row]));
   for (const message of messages) {
     const row = message.mediaId ? byId.get(message.mediaId) : null;
-    if (row) message.media = { mime: row.mime, width: row.width, height: row.height, bytes: row.bytes, name: row.name || null };
+    if (row) {
+      message.media = {
+        mime: row.mime,
+        width: row.width,
+        height: row.height,
+        bytes: row.bytes,
+        name: row.name || null,
+        expired: Boolean(row.expired),
+      };
+    }
   }
   return messages;
 }
@@ -1181,6 +1230,7 @@ const server = http.createServer(async (req, res) => {
           online: onlineIds().length,
           users,
           uptime: process.uptime(),
+          retentionDays: RETENTION_DAYS,
         });
       }
 

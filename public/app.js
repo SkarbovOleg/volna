@@ -1729,6 +1729,13 @@ function renderMessages({ keepScroll = false } = {}) {
     } else if (m.kind === 'photo' && m.mediaId) {
       bubble.classList.add('is-photo');
       if (m.body) bubble.classList.add('has-caption');
+      if (m.media && m.media.expired) {
+        bubble.classList.add('has-expired');
+        const gone = document.createElement('div');
+        gone.className = 'expired-card';
+        gone.innerHTML = '<span>🖼</span><span>Фото удалено — хранится 7 дней</span>';
+        bubble.append(gone);
+      } else {
       const img = document.createElement('img');
       img.className = 'photo';
       img.src = mediaSrc(m.mediaId);
@@ -1741,7 +1748,16 @@ function renderMessages({ keepScroll = false } = {}) {
         img.style.aspectRatio = `${meta.width} / ${meta.height}`;
       }
       img.addEventListener('click', () => openLightbox(img.src));
+      img.addEventListener('error', () => {
+        // файл мог быть удалён после загрузки истории
+        bubble.classList.add('has-expired');
+        img.replaceWith(Object.assign(document.createElement('div'), {
+          className: 'expired-card',
+          innerHTML: '<span>🖼</span><span>Фото удалено — хранится 7 дней</span>',
+        }));
+      });
       bubble.append(img);
+      }
     } else if (m.kind === 'file' && m.mediaId) {
       bubble.classList.add('is-file');
       const info = m.media || {};
@@ -1762,8 +1778,17 @@ function renderMessages({ keepScroll = false } = {}) {
       fileName.textContent = info.name || 'файл';
       const fileMeta = document.createElement('span');
       fileMeta.className = 'file-size';
-      fileMeta.textContent = `${sizeText(info.bytes || 0)} · скачать`;
+      fileMeta.textContent = info.expired
+        ? 'удалён — хранится 7 дней'
+        : `${sizeText(info.bytes || 0)} · скачать`;
       box.append(fileName, fileMeta);
+
+      if (info.expired) {
+        // файла больше нет: карточка остаётся, но скачивать нечего
+        link.removeAttribute('href');
+        link.removeAttribute('download');
+        link.classList.add('is-expired');
+      }
 
       link.append(icon, box);
       bubble.append(link);

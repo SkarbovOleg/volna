@@ -1,6 +1,6 @@
 /* Волна — service worker: оболочка приложения кэшируется, данные всегда из сети. */
-const CACHE = 'volna-shell-v12';
-const SHELL = ['./', './style.css?v=12', './manifest.webmanifest?v=12', './icon.svg', './icons/icon-192.png'];
+const CACHE = 'volna-shell-v13';
+const SHELL = ['./', './style.css?v=13', './manifest.webmanifest?v=13', './icon.svg', './icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
