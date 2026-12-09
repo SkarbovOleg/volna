@@ -11,7 +11,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { MEDIA_DIR, openDb } from './db.js';
+import { MEDIA_DIR, openDb, encryptBuffer, decryptBuffer } from './db.js';
 
 const PORT = Number(process.env.MEDIA_PORT || 8788);
 const HOST = process.env.MEDIA_HOST || '127.0.0.1';
@@ -23,9 +23,10 @@ const db = openDb();
 const q = {
   session: db.prepare('SELECT user_id FROM sessions WHERE token = ?'),
   insert: db.prepare(
-    'INSERT INTO media (id, owner_id, mime, bytes, width, height, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO media (id, owner_id, mime, bytes, width, height, name, hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ),
   get: db.prepare('SELECT * FROM media WHERE id = ?'),
+  byHash: db.prepare('SELECT * FROM media WHERE hash = ? LIMIT 1'),
   count: db.prepare('SELECT COUNT(*) AS files, COALESCE(SUM(bytes), 0) AS bytes FROM media'),
 };
 
@@ -126,14 +127,33 @@ async function upload(req, res) {
       : 'application/octet-stream');
 
   const name = fileLabel(req.headers['x-file-name']);
+  const hash = crypto.createHash('sha256').update(buf).digest('hex');
+
+  // такой файл уже лежит на сервере — второй раз не храним
+  const same = q.byHash.get(hash);
+  if (same && fs.existsSync(path.join(MEDIA_DIR, same.id))) {
+    console.log(`  дедупликация: ${(buf.length / 1024).toFixed(0)} КБ уже есть как ${same.id}`);
+    return sendJson(res, 201, {
+      id: same.id,
+      url: `/f/${same.id}`,
+      mime: same.mime,
+      bytes: same.bytes,
+      width: same.width,
+      height: same.height,
+      name: same.name || name,
+      dedup: true,
+    });
+  }
+
   const id = crypto.randomBytes(ID_BYTES).toString('base64url');
   const width = imageMime ? number(req.headers['x-image-width']) : null;
   const height = imageMime ? number(req.headers['x-image-height']) : null;
 
-  fs.writeFileSync(path.join(MEDIA_DIR, id), buf);
-  q.insert.run(id, session.user_id, mime, buf.length, width, height, name, Date.now());
+  // на диск кладём зашифрованный файл: без ключа его не открыть
+  fs.writeFileSync(path.join(MEDIA_DIR, id), encryptBuffer(buf));
+  q.insert.run(id, session.user_id, mime, buf.length, width, height, name, hash, Date.now());
 
-  console.log(`  файл +${(buf.length / 1024).toFixed(0)} КБ ${id} (${mime})${name ? ' ' + name : ''}`);
+  console.log(`  файл +${(buf.length / 1024).toFixed(0)} КБ ${id} (${mime})${name ? ' ' + name : ''} [шифр]`);
   return sendJson(res, 201, { id, url: `/f/${id}`, mime, bytes: buf.length, width, height, name });
 }
 
@@ -162,10 +182,18 @@ function serveFile(req, res, id, download) {
     return sendJson(res, 404, { error: 'Файл потерян' });
   }
 
+  // файл на диске зашифрован — расшифровываем перед отдачей
+  let payload;
+  try {
+    payload = decryptBuffer(fs.readFileSync(file));
+  } catch {
+    return sendJson(res, 500, { error: 'Не удалось расшифровать файл' });
+  }
+
   res.setHeader('content-type', row.mime);
-  res.setHeader('content-length', stat.size);
+  res.setHeader('content-length', payload.length);
   res.setHeader('cache-control', 'public, max-age=31536000, immutable');
-  res.setHeader('etag', `"${stat.size}-${Math.round(stat.mtimeMs)}"`);
+  res.setHeader('etag', `"${payload.length}-${Math.round(stat.mtimeMs)}"`);
   res.setHeader('last-modified', new Date(stat.mtimeMs).toUTCString());
 
   // всё, что не картинка, скачиваем файлом; картинку можно и открыть
@@ -190,7 +218,7 @@ function serveFile(req, res, id, download) {
   }
 
   res.writeHead(200);
-  fs.createReadStream(file).pipe(res);
+  res.end(payload);
 }
 
 /* ───────────────────────── сервер ───────────────────────── */

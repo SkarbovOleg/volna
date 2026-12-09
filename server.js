@@ -11,7 +11,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { ROOT, DATA_DIR, MEDIA_DIR, openDb } from './db.js';
+import {
+  ROOT,
+  DATA_DIR,
+  MEDIA_DIR,
+  openDb,
+  encryptText,
+  decryptText,
+  encryptExistingMessages,
+} from './db.js';
 
 const PUBLIC = path.join(ROOT, 'public');
 
@@ -32,6 +40,7 @@ const STICKERS = new Set(['smile', 'laugh', 'love', 'sad', 'angry', 'sleepy', 'c
 /* ─────────────────────────── база ─────────────────────────── */
 
 const db = openDb();
+encryptExistingMessages(db);
 
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE name = ?'),
@@ -139,7 +148,7 @@ function publicMessage(row) {
     id: row.id,
     from: row.sender_id,
     to: row.recipient_id,
-    body: row.body,
+    body: decryptText(row.body),
     kind: row.kind || 'text',
     mediaId: row.media_id || null,
     stickerId: row.sticker_id || null,
@@ -157,7 +166,7 @@ function publicGroupMessage(row) {
     id: row.id,
     from: row.sender_id,
     group: row.group_id,
-    body: row.body,
+    body: decryptText(row.body),
     kind: row.kind || 'text',
     mediaId: row.media_id || null,
     stickerId: row.sticker_id || null,
@@ -279,7 +288,7 @@ function sendGroupMessage(user, groupId, body, mediaId, stickerId) {
   const group = requireGroup(user.id, groupId);
   const media = mediaId ? q.mediaOwner.get(mediaId) : null;
   const kind = messageKind(stickerId, media);
-  const info = gq.insertMessage.run(group.id, user.id, body, kind, mediaId, stickerId, now());
+  const info = gq.insertMessage.run(group.id, user.id, encryptText(body), kind, mediaId, stickerId, now());
   const message = withMedia([publicGroupMessage(gq.messageById.get(Number(info.lastInsertRowid)))])[0];
   broadcastGroup(group.id, 'message', message);
   return message;
@@ -636,7 +645,7 @@ function contacts(userId) {
       nickname: r.nickname || null,
       hue: r.hue,
       avatarId: r.avatar_media_id || null,
-      lastBody: r.last_body,
+      lastBody: decryptText(r.last_body),
       lastKind: r.last_kind || null,
       lastAt: r.last_at,
       lastFrom: r.last_from,
@@ -751,7 +760,7 @@ function sendMessage(user, payload) {
 
   const media = mediaId ? q.mediaOwner.get(mediaId) : null;
   const kind = messageKind(stickerId, media);
-  const info = q.insertMessage.run(user.id, to, body, kind, mediaId, stickerId, now());
+  const info = q.insertMessage.run(user.id, to, encryptText(body), kind, mediaId, stickerId, now());
   const message = withMedia([publicMessage(q.messageById.get(Number(info.lastInsertRowid)))])[0];
   broadcastTo(to, 'message', message);
   broadcastTo(user.id, 'message', message);
@@ -793,9 +802,9 @@ function editMessage(user, id, payload) {
 
   const at = now();
   if (table === 'direct') {
-    db.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(body, at, id);
+    db.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(encryptText(body), at, id);
   } else {
-    db.prepare('UPDATE group_messages SET body = ?, edited_at = ? WHERE id = ?').run(body, at, id);
+    db.prepare('UPDATE group_messages SET body = ?, edited_at = ? WHERE id = ?').run(encryptText(body), at, id);
   }
 
   const event = { id, body, editedAt: at, from: user.id };

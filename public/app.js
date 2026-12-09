@@ -257,9 +257,16 @@ async function prepareImage(file) {
   ctx.drawImage(bitmap, 0, 0, width, height);
   bitmap.close?.();
 
-  const type = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.88));
+  // WebP при том же качестве весит заметно меньше JPEG
+  const encode = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+  let blob = await encode('image/webp', 0.82);
+  if (!blob) blob = await encode('image/jpeg', 0.86);
   if (!blob) throw new Error('Не удалось обработать фото');
+
+  // если исходник уже сжат и меньше результата — отправляем как есть
+  if (scale === 1 && file.size <= blob.size && /^image\/(jpeg|webp)$/.test(file.type)) {
+    return { blob: file, width: bitmap.width, height: bitmap.height };
+  }
   return { blob, width, height };
 }
 

@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -11,6 +12,84 @@ export const ROOT = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(ROOT, 'data');
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const DB_FILE = path.join(DATA_DIR, 'volna.db');
+export const KEY_FILE = path.join(DATA_DIR, 'secret.key');
+
+/* ───────────── шифрование данных на диске (AES-256-GCM) ───────────── */
+
+let cachedKey = null;
+
+/** Ключ шифрования: 32 байта в data/secret.key. Создаётся при первом запуске. */
+export function secretKey() {
+  if (cachedKey) return cachedKey;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  let raw = null;
+  try {
+    raw = Buffer.from(fs.readFileSync(KEY_FILE, 'utf8').trim(), 'base64');
+  } catch {
+    /* ключа ещё нет — создадим */
+  }
+  if (!raw || raw.length !== 32) {
+    raw = crypto.randomBytes(32);
+    fs.writeFileSync(KEY_FILE, raw.toString('base64') + '\n', { mode: 0o600 });
+    console.log('  создан ключ шифрования data/secret.key — сохрани его, без него данные не прочитать');
+  }
+  cachedKey = raw;
+  return raw;
+}
+
+const MAGIC = Buffer.from([0x56, 0x31]); // «V1»
+
+/** Шифрует содержимое файла. Результат: V1 | iv | tag | ciphertext. */
+export function encryptBuffer(buf) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', secretKey(), iv);
+  const body = Buffer.concat([cipher.update(buf), cipher.final()]);
+  return Buffer.concat([MAGIC, iv, cipher.getAuthTag(), body]);
+}
+
+export function isEncryptedBuffer(buf) {
+  return buf.length > MAGIC.length + 28 && buf[0] === 0x56 && buf[1] === 0x31;
+}
+
+/** Расшифровывает файл; старые незашифрованные файлы возвращает как есть. */
+export function decryptBuffer(buf) {
+  if (!isEncryptedBuffer(buf)) return buf;
+  const iv = buf.subarray(2, 14);
+  const tag = buf.subarray(14, 30);
+  const data = buf.subarray(30);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', secretKey(), iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(data), decipher.final()]);
+}
+
+/** Текст сообщения: шифруем в строку с префиксом v1:. */
+export function encryptText(text) {
+  if (!text) return '';
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', secretKey(), iv);
+  const body = Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]);
+  return 'v1:' + Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64');
+}
+
+export function isEncryptedText(value) {
+  return typeof value === 'string' && value.startsWith('v1:');
+}
+
+/** Расшифровывает текст; строки без префикса (старые записи) возвращает как есть. */
+export function decryptText(value) {
+  if (!isEncryptedText(value)) return value;
+  try {
+    const raw = Buffer.from(value.slice(3), 'base64');
+    const iv = raw.subarray(0, 12);
+    const tag = raw.subarray(12, 28);
+    const data = raw.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', secretKey(), iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -96,6 +175,23 @@ function addColumn(db, table, column, definition) {
   console.log(`  миграция: ${table}.${column}`);
 }
 
+
+/** Однократно шифрует уже существующие сообщения (старые записи лежат открытым текстом). */
+export function encryptExistingMessages(db) {
+  let done = 0;
+  for (const table of ['messages', 'group_messages']) {
+    const rows = db.prepare(`SELECT id, body FROM ${table} WHERE body != ''`).all();
+    const update = db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`);
+    for (const row of rows) {
+      const plain = decryptText(row.body);
+      if (plain === '' && isEncryptedText(row.body)) continue;
+      update.run(encryptText(plain), row.id);
+      done += 1;
+    }
+  }
+  if (done) console.log(`  зашифровано сообщений: ${done}`);
+  return done;
+}
 export function openDb() {
   fs.mkdirSync(MEDIA_DIR, { recursive: true });
   const db = new DatabaseSync(DB_FILE);
@@ -106,6 +202,8 @@ export function openDb() {
   addColumn(db, 'users', 'avatar_media_id', 'TEXT');
   addColumn(db, 'users', 'display_name', 'TEXT');
   addColumn(db, 'media', 'name', 'TEXT');
+  addColumn(db, 'media', 'hash', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_media_hash ON media(hash)');
   addColumn(db, 'messages', 'kind', "TEXT NOT NULL DEFAULT 'text'");
   addColumn(db, 'messages', 'media_id', 'TEXT');
   addColumn(db, 'messages', 'sticker_id', 'TEXT');
